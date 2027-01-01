@@ -1,0 +1,87 @@
+#!/bin/bash
+# Verifies that git.clone never persists the PAT from $HOME/.gh.
+# Runs offline: uses a fake HOME, a fake $dp, a fake PAT, and a local repo standing in for github.
+
+fake_pat=fake_pat_for_testing
+script_dir=$(cd "$(dirname "$0")" && pwd)
+sandbox=$(mktemp -d)
+trap 'rm -rf "$sandbox"' EXIT
+failure_count=0
+
+Check()
+{
+        local description="$1"
+        shift
+        if "$@"; then
+                echo "OK $description"
+        else
+                echo "FAIL $description" 1>&2
+                failure_count=$((failure_count + 1))
+        fi
+}
+
+Create_sandbox_with_fake_pat_and_fake_github()
+{
+        export HOME=$sandbox/home
+        export dp=$sandbox/dp
+        export PATH=$script_dir:$PATH
+        mkdir -p "$HOME/.ssh" "$dp/git/git_util" "$sandbox/github"
+        echo "# placeholder" > "$HOME/.ssh/config"
+        echo "$fake_pat" > "$HOME/.gh"
+        git config --global credential.helper '!echo username=sproul; echo password=stale_pat; :'
+        git init -q --bare "$sandbox/github/demo.git"
+        git config --global "url.file://$sandbox/github/.insteadOf" https://sproul@github.com/sproul/
+        git config --global --add "url.file://$sandbox/github/.insteadOf" "https://sproul:$fake_pat@github.com/sproul/"
+}
+
+Pat_is_absent_from()
+{
+        ! grep -rqF "$fake_pat" "$@"
+}
+
+Password_git_would_use_in()
+{
+        printf 'protocol=https\nhost=github.com\nusername=sproul\n' | git -C "$1" credential fill | sed -n 's/^password=//p'
+}
+
+Test_clone_of_sproul_repo()
+{
+        git.clone -dp demo > "$sandbox/clone.out" 2>&1
+        Check "clone succeeds" test $? -eq 0
+        local config_fn=$dp/git/demo/.git/config
+        Check "config was created" test -s "$config_fn"
+        Check "config does not contain the PAT" Pat_is_absent_from "$config_fn"
+        Check "output does not contain the PAT" Pat_is_absent_from "$sandbox/clone.out"
+        Check "known projects do not contain the PAT" Pat_is_absent_from "$dp/git/git_util/git.known_projects"
+        Check "remote url names the user only" test "$(git config -f "$config_fn" remote.origin.url)" = https://sproul@github.com/sproul/demo.git
+        Check "dot gh takes precedence over other credential helpers" test "$(Password_git_would_use_in "$dp/git/demo")" = "$fake_pat"
+}
+
+Clone_is_rejected_without_echoing_password()
+{
+        ! git.clone -dp "https://sproul:$fake_pat@github.com/sproul/demo.git" > "$sandbox/rejected.out" 2>&1 \
+                && grep -q '^FAIL .*password' "$sandbox/rejected.out" \
+                && Pat_is_absent_from "$sandbox/rejected.out"
+}
+
+Test_credential_helper()
+{
+        local expected
+        expected=$(printf 'username=sproul\npassword=%s' "$fake_pat")
+        Check "helper supplies the PAT for get" test "$(git.credential.from_dot_gh get < /dev/null)" = "$expected"
+        Check "helper is silent for store" test -z "$(git.credential.from_dot_gh store < /dev/null)"
+        : > "$HOME/.gh"
+        Check "helper fails when .gh is empty" eval '! git.credential.from_dot_gh get < /dev/null 2> /dev/null'
+}
+
+Create_sandbox_with_fake_pat_and_fake_github
+Test_clone_of_sproul_repo
+Check "url with an embedded password is rejected" Clone_is_rejected_without_echoing_password
+Test_credential_helper
+if [ $failure_count -gt 0 ]; then
+        echo "FAIL $failure_count check(s) failed" 1>&2
+        exit 1
+fi
+echo "OK all checks passed"
+exit
+$dp/git/git_util/git.clone.test

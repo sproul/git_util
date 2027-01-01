@@ -20,9 +20,19 @@ save_old_as_backup()
         fi
 }
 
+Fail_if_url_contains_password()
+{
+        if grep -q '://[^/@]*:[^/@]*@' <<< "$1"; then
+                echo "FAIL url contains a password, which git would save in .git/config; remove the password and retry" 1>&2
+                exit 1
+        fi
+}
+
+script_dir=$(cd "$(dirname "$0")" && pwd)
 add_branch_suffix_mode=''
 branch=''
 browse_mode=''
+credential_args=''
 dp_mode=''
 dry_mode=''
 force_mode=''
@@ -159,15 +169,16 @@ case "$remote_repo" in
 	;;
 	sproul@github.com:sproul/*.git)
 		# e.g., sproul@github.com:sproul/emacs.git
-		if [ -r "$HOME/.gh" ]; then
-			g=`cat $HOME/.gh`
-			remote_repo=`sed -e "s;sproul;sproul:$g;" <<< $remote_repo`
-		fi
 		remote_repo=`git.get_remote_repo $remote_repo`
 		# needed on orcl boxes, and apparently on vms3 also
 		remote_repo=`git.ssh_to_http $remote_repo`
+                # the empty helper makes git ignore other helpers (e.g., osxkeychain), which may hold a stale PAT
+                helper_key=credential.https://sproul@github.com.helper
+                credential_args="-c $helper_key= -c $helper_key=$script_dir/git.credential.from_dot_gh"
 	;;
 esac
+
+Fail_if_url_contains_password "$remote_repo"
 
 if [ -n "$dp_mode" ]; then
 	git_dir=$dp/git
@@ -222,7 +233,7 @@ fi
 if [ -d $dest_dir ]; then
 	save_old_as_backup
 fi
-if git clone $branch_args $remote_repo $dest_dir; then
+if git clone $credential_args $branch_args $remote_repo $dest_dir; then
 	echo "OK git clone $branch_args $remote_repo" 1>&2
 else
 	echo "FAIL git clone $branch_args $remote_repo" 1>&2
@@ -273,8 +284,7 @@ if [ -n "$src_chi_fns" ]; then
 	Bring_over_and_check_in_some_files
 fi
 
-# don't allow something like https://sproul:oops@github.com/sproul/emacs.git
-echo $remote_repo | sed -e 's/sproul:[^@]*/sproul/' | f.append.uniquely $dp/git/git_util/git.known_projects
+echo $remote_repo | f.append.uniquely $dp/git/git_util/git.known_projects
 
 exit
 git clone git@orahub.oraclecorp.com:fmw-platform-lifecycle/public-maven-repo.git

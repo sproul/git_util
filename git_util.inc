@@ -18,7 +18,7 @@ Github_https_remote_uses_osxkeychain()
 {
         [ "`uname`" = Darwin ] || return 1
         git config --get-all credential.helper | grep -q osxkeychain || return 1
-        git remote get-url origin 2>/dev/null | grep -q '^https://github\.com/'
+        git remote get-url origin 2>/dev/null | grep -qE '^https://(sproul@)?github\.com/'
 }
 
 Osxkeychain_github_password()
